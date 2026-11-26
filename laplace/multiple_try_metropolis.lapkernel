@@ -1,0 +1,42 @@
+// @laplace
+// @brief Multiple-try Metropolis
+kernel multiple_try_metropolis {
+
+    // Multiple-try Metropolis Tuning Parameters
+    tuning{
+        real<lower = 0> eps = 0.5 @adapt(step_size, target_accept = 0.5); // Epsilon Step Size
+        vector<lower = 0>[dim] var_est @adapt(metric); 
+        int<lower = 2> K = 5; // Candidates 
+    }
+
+    // Iteration 
+    step{
+        // Draw k candidates and evaluate them
+        vector[dim] s = eps * sqrt(var_est);
+        matrix[dim, K] y;
+        vector[K] lp_y; 
+
+        for(j in 1:K){
+            y       = set_col(y, j, q + s .* std_normal_rng(dim));
+            lp_y[j] = log_density(col(y, j));  
+        }
+        
+        // Pick One Candidate
+        int J = categorical_logit_rng(lp_y);
+
+        // Reference set around the chosen candidate
+        vector[K] lp_ref;
+
+        for(j in 1:(K - 1)){
+            lp_ref[j] = log_density(col(y, J) + s .* std_normal_rng(dim));
+        }
+        lp_ref[K] = lp;
+
+        // Calculate Log acceptance ratio and cancel the runtime
+        real r = log_sum_exp(lp_y) - log_sum_exp(lp_ref);
+        real c = r - lp_y[J] + lp;
+
+        // Accept/reject
+        propose(col(y, J), c);
+    }
+}
