@@ -1,0 +1,66 @@
+// @laplace
+// @brief Hit-and-run slice sampler (Neal, 2003) with stepping out.
+kernel slice{
+
+    // Slice Kernel Tuning Parameters
+    tuning{
+        int<lower = 0> w = 10; // Initial interval width 
+        int<lower = 2> m = 5; // Maximum number of width-w blocks the interval may grow
+    }
+    
+    // Iteration 
+    step{
+        vector[dim] q_new = q;
+        real lp_cur = lp;
+
+        for(i in 1:dim){
+            real x0 = q_new[i];
+            vector[dim] z = q_new; 
+            
+            // Slice level, drawn in logs
+            real h = lp_cur - exponential_rng(1);
+
+            // Randomly placed initial interval of width w
+            real L = -w * uniform_rng(0, 1);
+            real R = L + w; 
+
+            // Randomly split the growth budget.
+            real eta_L = m * uniform_rng(0, 1);
+            real eta_R = m - 1 - eta_L;
+
+            // Step out
+            z[i] = x0 + L;
+            while(eta_L > 0 && log_density(z) > h){ 
+                L -=  w; 
+                z[i] = x0 + L;
+            }
+
+            z[i] = x0 + R;
+            while(eta_R > 0 && log_density(z) > h){
+                R += w;
+                z[i] = x0 + R;   
+            }
+
+            // Shrink toward 0 until inside the slice
+            while(1){
+                real t  = uniform_rng(L, R);
+                z[i]    = x0 + t;
+                real ft = log_density(z); 
+                
+                if(ft > h){
+                    q_new[i] = x0 + t;
+                    lp_cur   = ft;
+                    break; // found a point in the slice
+                }
+                if(t < 0){
+                    L = t;
+                
+                }else{
+                    R = t;
+                }          
+            }
+        }
+        // Move the q
+        move(q_new);
+    }
+}
