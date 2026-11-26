@@ -1,0 +1,17 @@
+
+//@laplace
+//@brief Adaptive Metropolis: random walk with a learned diagonal scale.
+kernel adaptive_metropolis {
+  // Kernel Parameters and tuning 
+  tuning{
+    real<lower = 0> eps            = 0.5 @adapt(step_size, target_accept = 0.234); // Epsilon step size 
+    vector<lower = 0>[dim] est_var = rep_vector(1, dim) @adapt(metric);            // Variance 
+  }
+
+  // Step iterations 
+  step{
+    // Determine the new position 
+    vector[dim] q_new = q + eps * sqrt(est_var) .* std_normal_rng();
+    propose(q_new, 0);
+  }
+}
