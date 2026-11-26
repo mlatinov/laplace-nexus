@@ -1,0 +1,38 @@
+// @laplace
+// @brief Barker proposal (Livingstone & Zanella, 2022).
+kernel mala_barker_proposal {
+    
+    // MALA Tuning Parameters
+    tuning{
+        real<lower = 0>        eps     = 0.5 @adapt(step_size, target_accept = 0.5); // Epsilon Step size 
+        vector<lower = 0>[dim] var_est = rep_vector(1, dim) @adapt(metric);          // Variational Estimate
+    }
+
+    // Iterations 
+    step{
+        vector[dim] w = eps + sqrt(var_est) .* std_normal_rng(); // Draw a symmetric increment
+        vector[dim] q_new = q;
+        
+        // Gradient Informed Sign Choice 
+        for(i in 1:dim){
+            if(uniform_rng(0, 1) < inv_logit(w[i] * grad[i])){
+                q_new[i] = q[i] + w[i];
+            
+            }else{
+                q_new[i] = q[i] - w[i];
+            }
+        }
+        // Evaluate the target at the proposal 
+        (real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+        vector[dim] delta = q_new - q;
+
+        // Calculate Hastings correction
+        real c = 0;
+        for(i in 1:dim){
+            c += log1p_exp(-delta[i] * grad[i]) - log1p_exp(delta[i] * grad_new[i]);
+        }
+
+        // Metropolis–Hastings accept/reject
+        propose(q_new, c);
+    }
+}
