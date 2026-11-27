@@ -1,0 +1,43 @@
+//@laplace 
+//@brief Generalized HMC (GHMC)
+kernel ghmc{
+
+    // Generalized HMC (GHMC) Tuning Parameters
+    tuning{
+        real<lower = 0> eps = 2; // Step Size 
+        int<lower = 0> N = 10;   // Leapfrog Steps 
+        real gamma = 1;          // Friction: how quickly the momentum forgets its direction
+        vector[dim] minv = rep_vector(1, dim); // diag mass matrix
+    }
+
+    // Store persistent momentum
+    state{
+        vector[dim] p  = std_normal_rng(dim) ./ sqrt(minv); 
+    }
+    
+    // Iterations 
+    step{
+        
+        // Partial Refresh Coef 
+        real alpha = exp(-gamma * eps);   
+        
+        // Partial Momentum Refresh
+        vector[dim] pt = alpha * p + sqrt(1 - square(alpha)) * (std_normal_rng(dim) ./ sqrt(minv));
+
+        // Leapfrog proposal
+        (vector[dim] q1, vector[dim] p1, real lp1, vector[dim] g1) = leapfrog(q, pt, eps, N, minv);
+
+        // Accept or reject
+        real H0 = -lp + 0.5 * dot_product(p, minv .* p);
+        real H1 = -lp1 + 0.5 * dot_product(p1, minv .*p1);
+
+        if(uniform_rng(0, 1) < fmin(0, H0 - H1)){
+            move(q1);
+        
+        // Reverse the momentum 
+        }else{
+            p = -p;
+            move(q);
+        }
+    }
+}
