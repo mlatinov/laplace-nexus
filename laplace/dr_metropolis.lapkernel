@@ -1,0 +1,44 @@
+// @laplace
+// @brief Two-stage delayed-rejection random-walk Metropolis
+kernel dr_rw_metropolis{
+
+    // Tuning Parameters 
+    tuning{
+        real<lower = 0> s1 = 1;    // Stage 1 Scale 
+        real<lower = 1> gamma = 5; // Shrink Factor
+        vector[dim] var_est = rep_vector(1, dim);
+    }
+
+    // Iterations 
+    step{
+        // Find the next location from the current one using the scale 
+        vector[dim] sq_var = sqrt(var_est);
+        vector[dim] y1 = q + s1 * sq_var .* std_normal_rng(dim);
+        real lp_y1 = log_density(y1);
+
+        // Accept or reject the initial proposal
+        if(uniform_rng(0, 1) < fmin(0, lp_y1 - lp)){
+            move(y1);
+
+        // Rescue after a rejection A second proposal     
+        }else{
+            vector[dim] y2 = q + (s1 / gamma) * sq_var .* std_normal_rng(dim);
+            real lp_y2 = log_density(y2);
+
+            // Hypothetical reverse first stage
+            real la1 = fmin(0, lp_y1 - lp_y2);
+
+            // Acceptance ratio
+            real lq  = -0.5 * (dot_self((y1 - y2) ./ sq_var) - dot_self((y1 - q) ./ sq_var)) / square(s1);
+            real la2 = fmin(0, (lp_y2 - lp) + lq + log1m_exp(la1) - log1m_exp(lp_y1));
+
+            // Accept or stay
+            if(uniform_rng(0, 1) < la2){
+                move(y2);
+
+            }else{
+                move(q);
+            }
+        }
+    }
+}
