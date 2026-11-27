@@ -1,0 +1,51 @@
+// @laplace
+// @brief Two-stage delayed-rejection HMC.
+kernel dr_hmc{
+
+    // DR-HMC Tuning Parameters 
+    tuning{
+        real<lower = 0> eps  = 1;  // Step size 
+        int<lower = 0> N     = 10; // Leapfrog Steps  
+        int<lower = 2> gamma = 2;  // shrink factor
+        vector[dim] minv     = rep_vector(1, dim);  // Mass Matrix diag -1
+    }
+
+    // Iterations 
+    step{
+        // Draw the momentum 
+        vector[dim] p = std_normal_rng(dim) ./ sqrt(minv);
+        real H0 = -lp + 0.5 * dot_product(p, minv .* p);
+
+        // Trajectory
+        (vector[dim] q1, vector[dim] p1, real lp1, vector[dim] g1) = leapfrog(q, p, eps, N, minv);
+        real H1 = -lp1 + 0.5 * dot_product(p1, minv .* p1);
+
+        // Accept or reject
+        real a1 = fmin(0, H0 - H1);
+
+        if(uniform_rng(0, 1) < a1){
+            move(q1);
+
+        // Timid trajectory from the same position     
+        }else{
+            (vector[dim] q2, vector[dim] p2, real lp2, vector[dim] g2) = leapfrog(q, p, eps, N / gamma, minv);
+            real H2 = -lp2 + 0.5 * dot_product(p2, minv .* p2);
+
+            // Ghost trajectory
+            (vector[dim] q_gh, vector[dim] p_gh, real lp_gh, vector[dim] g_gh) = leapfrog(q2, -p2, eps, N, minv);
+            real H_gh  = -lp_gh + 0.5 * dot_product(p_gh, minv .* p_gh);
+            real la_gh = fmin(0, H2 - H_gh); 
+
+            // Log acceptance ratio
+            real la2 = fmin(0, H0 - H2 + log1m(la_gh) - log1m(a1));
+
+            // Accept or stay
+            if(uniform_rng(0, 1) < la2){
+                move(q2);
+            
+            }else{
+                move(q1);
+            }
+        }
+    }
+}
