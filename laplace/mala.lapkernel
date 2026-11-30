@@ -10,7 +10,9 @@ kernel mala_barker_proposal {
 
     // Iterations 
     step{
-        vector[dim] w = eps + sqrt(var_est) .* std_normal_rng(); // Draw a symmetric increment
+        // Draw a symmetric increment: eps scales it (eps + ... would shift it off
+        // zero), and std_normal_rng(dim) gives one draw per coordinate
+        vector[dim] w = eps * sqrt(var_est) .* std_normal_rng(dim);
         vector[dim] q_new = q;
         
         // Gradient Informed Sign Choice 

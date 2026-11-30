@@ -16,8 +16,11 @@ kernel dr_rw_metropolis{
         vector[dim] y1 = q + s1 * sq_var .* std_normal_rng(dim);
         real lp_y1 = log_density(y1);
 
-        // Accept or reject the initial proposal
-        if(uniform_rng(0, 1) < fmin(0, lp_y1 - lp)){
+        // Stage 1 log acceptance, alpha1(q -> y1)
+        real la1_fwd = fmin(0, lp_y1 - lp);
+
+        // Accept or reject the initial proposal (compare on the log scale)
+        if(log(uniform_rng(0, 1)) < la1_fwd){
             move(y1);
 
         // Rescue after a rejection A second proposal     
@@ -25,15 +28,15 @@ kernel dr_rw_metropolis{
             vector[dim] y2 = q + (s1 / gamma) * sq_var .* std_normal_rng(dim);
             real lp_y2 = log_density(y2);
 
-            // Hypothetical reverse first stage
-            real la1 = fmin(0, lp_y1 - lp_y2);
+            // Hypothetical reverse first stage, alpha1(y2 -> y1)
+            real la1_rev = fmin(0, lp_y1 - lp_y2);
 
-            // Acceptance ratio
+            // Acceptance ratio: (1 - alpha1(y2 -> y1)) / (1 - alpha1(q -> y1))
             real lq  = -0.5 * (dot_self((y1 - y2) ./ sq_var) - dot_self((y1 - q) ./ sq_var)) / square(s1);
-            real la2 = fmin(0, (lp_y2 - lp) + lq + log1m_exp(la1) - log1m_exp(lp_y1));
+            real la2 = fmin(0, (lp_y2 - lp) + lq + log1m_exp(la1_rev) - log1m_exp(la1_fwd));
 
             // Accept or stay
-            if(uniform_rng(0, 1) < la2){
+            if(log(uniform_rng(0, 1)) < la2){
                 move(y2);
 
             }else{

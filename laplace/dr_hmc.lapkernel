@@ -20,31 +20,36 @@ kernel dr_hmc{
         (vector[dim] q1, vector[dim] p1, real lp1, vector[dim] g1) = leapfrog(q, p, eps, N, minv);
         real H1 = -lp1 + 0.5 * dot_product(p1, minv .* p1);
 
-        // Accept or reject
+        // Accept or reject (log acceptance, compared on the log scale)
         real a1 = fmin(0, H0 - H1);
 
-        if(uniform_rng(0, 1) < a1){
+        if(log(uniform_rng(0, 1)) < a1){
             move(q1);
 
-        // Timid trajectory from the same position     
+        // Timid trajectory from the same position and momentum: step size
+        // eps / gamma, gamma times the steps (same length; Modi et al. 2023)
         }else{
-            (vector[dim] q2, vector[dim] p2, real lp2, vector[dim] g2) = leapfrog(q, p, eps, N / gamma, minv);
+            (vector[dim] q2, vector[dim] p2, real lp2, vector[dim] g2) = leapfrog(q, p, eps / gamma, N * gamma, minv);
             real H2 = -lp2 + 0.5 * dot_product(p2, minv .* p2);
 
-            // Ghost trajectory
-            (vector[dim] q_gh, vector[dim] p_gh, real lp_gh, vector[dim] g_gh) = leapfrog(q2, -p2, eps, N, minv);
-            real H_gh  = -lp_gh + 0.5 * dot_product(p_gh, minv .* p_gh);
-            real la_gh = fmin(0, H2 - H_gh); 
+            // An endpoint outside the support is rejected outright
+            real la2 = negative_infinity();
+            if(is_inf(lp2) == 0){
+                // Ghost: the stage-1 trajectory from (q2, -p2)
+                (vector[dim] q_gh, vector[dim] p_gh, real lp_gh, vector[dim] g_gh) = leapfrog(q2, -p2, eps, N, minv);
+                real H_gh  = -lp_gh + 0.5 * dot_product(p_gh, minv .* p_gh);
+                real la_gh = fmin(0, H2 - H_gh);
 
-            // Log acceptance ratio
-            real la2 = fmin(0, H0 - H2 + log1m(la_gh) - log1m(a1));
+                // Log acceptance ratio: (1 - alpha1(ghost)) / (1 - alpha1)
+                la2 = fmin(0, H0 - H2 + log1m_exp(la_gh) - log1m_exp(a1));
+            }
 
             // Accept or stay
-            if(uniform_rng(0, 1) < la2){
+            if(log(uniform_rng(0, 1)) < la2){
                 move(q2);
-            
+
             }else{
-                move(q1);
+                move(q);
             }
         }
     }

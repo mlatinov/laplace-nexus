@@ -6,7 +6,7 @@ kernel ghmc{
     tuning{
         real<lower = 0> eps = 2; // Step Size 
         int<lower = 0> N = 10;   // Leapfrog Steps 
-        real gamma = 1;          // Friction: how quickly the momentum forgets its direction
+        real<lower = 0> gamma = 1; // Friction: how quickly the momentum forgets its direction
         vector[dim] minv = rep_vector(1, dim); // diag mass matrix
     }
 
@@ -27,16 +27,20 @@ kernel ghmc{
         // Leapfrog proposal
         (vector[dim] q1, vector[dim] p1, real lp1, vector[dim] g1) = leapfrog(q, pt, eps, N, minv);
 
-        // Accept or reject
-        real H0 = -lp + 0.5 * dot_product(p, minv .* p);
-        real H1 = -lp1 + 0.5 * dot_product(p1, minv .*p1);
+        // Accept or reject: the energy of the refreshed momentum pt, which is
+        // the one the trajectory started from
+        real H0 = -lp + 0.5 * dot_product(pt, minv .* pt);
+        real H1 = -lp1 + 0.5 * dot_product(p1, minv .* p1);
 
-        if(uniform_rng(0, 1) < fmin(0, H0 - H1)){
+        // Compare on the log scale
+        if(log(uniform_rng(0, 1)) < fmin(0, H0 - H1)){
+            // Keep the end momentum (accept (q1, -p1), then the flip)
+            p = p1;
             move(q1);
-        
-        // Reverse the momentum 
+
+        // Reverse the momentum
         }else{
-            p = -p;
+            p = -pt;
             move(q);
         }
     }

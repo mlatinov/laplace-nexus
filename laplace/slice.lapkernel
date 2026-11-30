@@ -1,5 +1,5 @@
 // @laplace
-// @brief Hit-and-run slice sampler (Neal, 2003) with stepping out.
+// @brief Coordinate-wise slice sampler (Neal, 2003) with stepping out.
 kernel slice{
 
     // Slice Kernel Tuning Parameters
@@ -24,21 +24,24 @@ kernel slice{
             real L = -w * uniform_rng(0, 1);
             real R = L + w; 
 
-            // Randomly split the growth budget.
-            real eta_L = m * uniform_rng(0, 1);
-            real eta_R = m - 1 - eta_L;
+            // Randomly split the growth budget of m - 1 steps (Neal's J and K),
+            // spent one step at a time
+            int eta_L = to_int(floor(m * uniform_rng(0, 1)));
+            int eta_R = m - 1 - eta_L;
 
             // Step out
             z[i] = x0 + L;
-            while(eta_L > 0 && log_density(z) > h){ 
-                L -=  w; 
+            while(eta_L > 0 && log_density(z) > h){
+                L -=  w;
+                eta_L -= 1;
                 z[i] = x0 + L;
             }
 
             z[i] = x0 + R;
             while(eta_R > 0 && log_density(z) > h){
                 R += w;
-                z[i] = x0 + R;   
+                eta_R -= 1;
+                z[i] = x0 + R;
             }
 
             // Shrink toward 0 until inside the slice

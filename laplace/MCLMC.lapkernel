@@ -1,0 +1,61 @@
+// @laplace
+// @brief MCLMC (unadjusted, diagonal preconditioner)
+kernel mclmc {
+
+    // Functions Helpers 
+    functions {
+        vector unit_vec(vector x) {
+            return x / norm2(x);
+        }
+
+        // Rotation Operator 
+        vector Rot(vector u, vector gt, real h) {
+            int d = num_elements(u);
+            real gn = norm2(gt);
+            if (gn == 0) return u;                   // exact mode: nothing to steer by
+
+            vector[d] e = gt / gn;                   // unit vector pointing uphill (local)
+            real c = dot_product(e, u);              // how much u points uphill
+            real delta = h * gn / (d - 1);           // rotation amount
+            real zeta = exp(-delta);                 // stable form
+
+            vector[d] r = e * ((1 - zeta) * (1 + zeta + c * (1 - zeta))) + 2 * zeta * u;
+            return r / norm2(r);
+        }
+    }
+
+    // Declared Parameters 
+    tuning {
+        real<lower = 0> eps = 1;                          // step size 
+        real<lower = 0> L   = sqrt(dim);                  // decoherence length
+        vector<lower = 0>[dim] v = rep_vector(1, dim);    // estimated posterior variances
+    }
+
+    // Internal State
+    state {
+        vector[dim] u = unit_vec(std_normal_rng(dim));    // uniform on the sphere
+    }
+
+    // Iterations 
+    step {
+        vector[dim] s = sqrt(v);
+
+        // half rotation with the cached gradient at q
+        vector[dim] u_a = Rot(u, s .* grad, eps / 2);
+
+        // move once  then the one gradient evaluation
+        vector[dim] q_a = q + eps * (s .* u_a);
+        (real lp_a, vector[dim] g_a) = log_density_grad(q_a);
+
+        // half rotation with the gradient at the new point
+        vector[dim] u_b = Rot(u_a, s .* g_a, eps / 2);
+
+        // partial refresh 
+        real nu = sqrt(expm1(2 * eps / L) / dim);
+        vector[dim] w = u_b + nu * std_normal_rng(dim);
+
+        // persist the velocity, move to the evaluated point
+        u = w / norm2(w);
+        move(q_a);
+    }
+}

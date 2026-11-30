@@ -11,7 +11,9 @@ kernel adaptive_metropolis {
   // Step iterations 
   step{
     // Determine the new position 
-    vector[dim] q_new = q + eps * sqrt(est_var) .* std_normal_rng();
+    // std_normal_rng(dim): one independent draw per coordinate (std_normal_rng()
+    // is a single real, which would move every coordinate together)
+    vector[dim] q_new = q + eps * sqrt(est_var) .* std_normal_rng(dim);
     propose(q_new, 0);
   }
 }
