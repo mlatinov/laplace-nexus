@@ -1,0 +1,183 @@
+//@laplace
+//@brief DREAM(ZS): differential-evolution adaptive Metropolis over the shared archive, with crossover and snooker
+//@param scale Multiplier on the jump rate 2.38 / sqrt(2 delta d'), adapted toward 0.25 acceptance
+//@param n_pairs Largest number of archive difference pairs summed in one jump (delta is drawn from 1..n_pairs)
+//@param n_cr Number of crossover values CR = m / n_cr, m = 1..n_cr; their probabilities are learned during warmup
+//@param p_snooker Probability of a snooker update instead of a parallel-direction jump
+//@param p_unit Probability that a parallel jump uses gamma = 1 (mode hopping)
+//@param b Half-width of the multiplicative jitter (1 + e), e ~ U(-b, b) per coordinate
+//@param b_star Standard deviation of the small additive Gaussian jitter
+//
+// Vrugt et al. (2009); ter Braak and Vrugt (2008) for the archive Z and the
+// snooker update. The archive is the population's shared_archive: seeded,
+// grown during warmup and frozen by the runtime, so after warmup every
+// member proposes from one fixed, symmetric (parallel) or exactly corrected
+// (snooker) kernel. The kernel does its own Metropolis-Hastings so it can
+// credit each crossover value with its expected squared jump.
+kernel dream_zs uses population {
+
+    // Helper Functions 
+    functions{
+        // Snooker Brach Helpers =============================================================================
+
+        // Parallel Brach Helpers ============================================================================
+        
+        // Calculate the Parallel Proposal 
+        vector parallel_propose(vector diff, vector q_now, vector mu, vector e, real gamma, real b_star){
+            return q_now + mu .* ((1 + e) .* (gamma * diff) + b_star * std_normal_rng(dim));
+        }
+
+        // Calc the Jump rate 
+        real jump_rate(real b, int delta, real d, real p_unit){
+            if(uniform_rng(0, 1) < p_unit){
+                return 1;
+            }else{
+                return b * 2.38 / (sqrt(2 * delta * d));
+            }
+        }
+
+        // Draw Two Distinct Values 
+        tuple(int, int) two_distinct(int n) {
+            int r1 = discrete_range_rng(1, n);
+            int r2 = discrete_range_rng(1, n - 1);
+            if (r2 >= r1) {
+                r2 += 1;
+            }
+            return (r1, r2);
+        }
+
+        // Coordinate Mask 
+        tuple(vector, real) coord_mask(real cr){
+            vector[dim] mu_i;
+            vector[dim] u_i = uniform_rng(rep_vector(0, dim), rep_vector(1, dim)); 
+            for(i in 1:dim){
+                if(u_i[i] < cr){
+                    mu_i[i] = 1; 
+                
+                }else{
+                    mu_i[i] = 0;
+                }
+            }
+            real d = sum(mu_i);
+
+            if(d == 0){
+                real r = uniform_rng(0, num_elements(mu_i));
+                mu_i[discrete_range_rng(1, dim)] = 1;
+                return (mu_i, 1);
+            }
+
+            return (mu_i, d);
+        }
+
+        // Calculate Crossover probabilities
+        vector cross_prob(vector cr_jump_bar, int n_cr){
+            return 0.9 * (cr_jump_bar ./ sum(cr_jump_bar) + (0.1 / n_cr));
+        }
+
+        // Safe Credited jump per crossover value bar
+        vector save_cr_jump_bar(vector cr_jump, vector cr_used){
+            vector[num_elements(cr_jump)] a;
+
+            for(i in 1:num_elements(cr_used)){
+                if(cr_used[i] > 0){
+                    a[i] = cr_jump[i] / cr_used[i];
+                
+                }else{
+                    a[i] = 1; 
+                }
+            }
+            return a;
+        } 
+    }
+
+    // Parameters an Adaptation 
+    tuning{
+        real<lower = 0> scale  = 1  @adapt(step_size, target_accept = 0.25);
+        real<lower = 0, upper = 1> p_snooker = 0.1;
+        real<lower = 0, upper = 1> p_unit = 0.2;
+        real<lower = 0> b      = 0.05;
+        real<lower = 0> b_star = 1e-6;
+        int<lower = 1> n_pairs = 3;
+        int<lower = 1> n_cr    = 3;
+    }
+
+    // State Bookkeeping 
+    state{
+        vector[n_cr] cr_jump = rep_vector(0, n_cr) @warmup; // total credited jump per crossover value
+        vector[n_cr] cr_used = rep_vector(0, n_cr) @warmup; // how many times each crossover value was used
+    }
+
+    // Iterations 
+    step{
+        // Shared Parameters across Branches 
+        vector[dim] x1 = q;
+        real cr = 0;
+        real m = 0;
+        int M = n_shared_archive;
+
+        // Probability to Run the Snooker Branch / Parallel Brach alternative
+        if(uniform_rng(0, 1) < p_snooker){
+            
+            // Snooker Branch ==================================================================
+
+            // Snooker centre
+            vector[dim] z = col(shared_archive, discrete_range_rng(1, M));
+            real r = sqrt(sum(square(q - z)));
+
+            if(r > 0){
+
+                // Direction
+                vector[dim] u = (q - z) / r;
+
+                // Step length
+                
+                // Proposal
+                
+                // Correction
+            
+            }
+    
+        }else{
+            // Parallel branch ==================================================================
+            
+            // Crossover probabilities
+            vector[n_cr] cr_jump_bar = save_cr_jump_bar(cr_jump, cr_used);
+            vector[n_cr] pk          = cross_prob(cr_jump_bar, n_cr);
+            
+            // Crossover value
+            m  = categorical_rng(pk);
+            cr = m / n_cr; 
+            
+            // Coordinate mask
+            (vector[dim] mu, real d) = coord_mask(cr);
+            
+            // Archive difference   
+            int delta = discrete_range_rng(1, n_pairs);
+            vector[dim] diff = zeros_vector(dim);
+            
+            for(i in 1:delta){
+                (int aj, int bj) = two_distinct(delta);
+                diff += col(shared_archive, aj) - col(shared_archive, bj);
+            }
+            
+            // Calculate Jump rate
+            real gamma = jump_rate(b, delta, d, p_unit); 
+            
+            // Jitter
+            vector[dim] e = uniform_rng(rep_vector(-b, dim), rep_vector(b, dim));
+            
+            // Proposal
+            x1 = parallel_propose(diff, q, mu, e, gamma, b_star);
+        }
+        
+        // Evaluate the proposal
+
+        // Acceptance probability.
+
+        // Credit the crossover value
+
+        // Accept or reject
+        
+    }
+}
+
