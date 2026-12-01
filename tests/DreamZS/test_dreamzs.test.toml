@@ -1,0 +1,7 @@
+# tests/test_dreamzs.test.toml   (beside test_dreamzs.lapsampler)
+kernel = "dream_zs"
+[defaults]
+chains = 8
+warmup = 2000
+draws = 2000
+thin = 3
