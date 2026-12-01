@@ -1,0 +1,10 @@
+// Testing alone Zeus Sampler
+sampler zeus_sampler {
+kernel { 
+    rest :  adapt(../../laplace/zeus.lapkernel) 
+}
+population { 
+    size = 24; 
+}
+// > 2 d for d = 10
+}

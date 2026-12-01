@@ -1,0 +1,97 @@
+//@laplace
+//@brief Ensemble slice sampling: a slice update along the difference of two members of the other half
+//@param mu Scale of the direction mu * (x_r1 - x_r2); adapted so that half the bracket moves are expansions
+//@param max_out Neal's limit m on stepping-out moves (both ends together)
+//
+// Karamanis and Beutler (2021, the zeus sampler), differential move. The
+// direction comes from the other half, which is fixed for the step, so a
+// one-dimensional slice update along it leaves the target invariant (Neal
+// 2003, stepping out with a limit, then shrinkage). Ends in move().
+kernel zeus uses population {
+
+    // Helper Functions 
+    functions{
+        // Draw Two Distinct Values 
+        tuple(int, int) two_distinct(int n) {
+            int r1 = discrete_range_rng(1, n);
+            int r2 = discrete_range_rng(1, n - 1);
+            if (r2 >= r1) {
+                r2 += 1;
+            }
+            return (r1, r2);
+        }
+    }
+    // Tuning Parameters 
+    tuning{
+        real<lower = 0> mu = 1 @adapt(step_size, stat = "expand_frac", target = 0.5, increases = false); // direction scale
+        int<lower  = 1> max_out = 50;                                                                    // stepping-out budget
+    }
+
+    // Iterations 
+    step{
+        // Direction : from here on the kernel only moves along the line x + tn;
+        (int r1, int r2) = two_distinct(n_others);
+        vector[dim] eta  = mu * (col(others, r1) - col(others, r2));
+
+        // Slice level
+        real log_y = lp - exponential_rng(1);
+        
+        // Initial bracket and 
+        real L = -uniform_rng(0, 1);
+        real R = L + 1;
+
+        // Split the stepping-out budget
+        int J = to_int(floor(max_out * uniform_rng(0, 1))); // Most Steps allowed to the left 
+        int K = max_out - 1 - J;                            // Most to the right 
+        
+        // Step out to the left
+        int n_expand = 0; // total number of expansions
+        while(J > 0){
+            if(log_density(q + L * eta) <= log_y){
+                break;
+            
+            }else{
+                L -= 1;
+                J -= 1;
+                n_expand += 1;
+            }
+        }
+
+        // Step out to the right
+        while(K > 0){
+            if(log_density(q + R * eta) <= log_y){
+                break;
+            
+            }else{
+                R += 1;
+                K -= 1;
+                n_expand += 1;
+            }
+        }
+
+        // Shrink until a point is accepted
+        int nc = 0;
+        real t = 0;
+        while(1){
+            t = uniform_rng(L, R);
+            if(log_density(q + t * eta) > log_y){
+                break;
+            
+            }else{
+                if(t < 0){
+                    L = t;
+                }else{
+                    R = t;
+                }
+                nc += 1;
+            }
+        }
+
+        // Adaptation statistic.
+        real s = (n_expand + 0.5) / n_expand + nc + 1;
+        stat("expand_frac", s); 
+
+        // Move
+        move(q + t * eta);
+    }
+}
