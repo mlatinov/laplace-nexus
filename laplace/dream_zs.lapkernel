@@ -18,7 +18,38 @@ kernel dream_zs uses population {
 
     // Helper Functions 
     functions{
-        // Snooker Brach Helpers =============================================================================
+
+        // Acceptance probability.
+        real acc_prob(real lp_new, real lp_now, real c){
+            real a;
+            if(lp_new > negative_infinity()){
+                a = fmin(1, exp(lp_new - lp_now + c)); 
+            
+            }else{
+                a = 0;
+            }
+            return a;
+        }
+
+        // Snooker Branch Helpers ============================================================================
+        vector row_sd(matrix X) {
+            int d = rows(X);
+            vector[d] s;
+            for (i in 1:d) {
+                s[i] = sd(row(X, i));
+            }
+            return s;
+        }
+
+        // Snooker Proposal Function 
+        vector snooker_proposal(vector q_now, real g_s, int r1, int r2, vector u){
+            return q_now + (g_s * dot_product(col(shared_archive, r1) - col(shared_archive, r2), u)) * u;
+        }
+
+        // Snooker Correction Function 
+        real snooker_correction(vector x1, vector z, real r ){
+            return (dim - 1) * (log(distance(x1, z)) - log(r));
+        }
 
         // Parallel Brach Helpers ============================================================================
         
@@ -28,11 +59,11 @@ kernel dream_zs uses population {
         }
 
         // Calc the Jump rate 
-        real jump_rate(real b, int delta, real d, real p_unit){
+        real jump_rate(real scale, int delta, real d, real p_unit){
             if(uniform_rng(0, 1) < p_unit){
                 return 1;
             }else{
-                return b * 2.38 / (sqrt(2 * delta * d));
+                return scale * 2.38 / (sqrt(2 * delta * d));
             }
         }
 
@@ -61,7 +92,6 @@ kernel dream_zs uses population {
             real d = sum(mu_i);
 
             if(d == 0){
-                real r = uniform_rng(0, num_elements(mu_i));
                 mu_i[discrete_range_rng(1, dim)] = 1;
                 return (mu_i, 1);
             }
@@ -71,16 +101,16 @@ kernel dream_zs uses population {
 
         // Calculate Crossover probabilities
         vector cross_prob(vector cr_jump_bar, int n_cr){
-            return 0.9 * (cr_jump_bar ./ sum(cr_jump_bar) + (0.1 / n_cr));
+            return 0.9 * cr_jump_bar ./ sum(cr_jump_bar) + (0.1 / n_cr);
         }
 
         // Safe Credited jump per crossover value bar
-        vector save_cr_jump_bar(vector cr_jump, vector cr_used){
+        vector safe_cr_jump_bar(vector cr_jump, vector cr_used){
             vector[num_elements(cr_jump)] a;
 
             for(i in 1:num_elements(cr_used)){
                 if(cr_used[i] > 0){
-                    a[i] = cr_jump[i] / cr_used[i];
+                    a[i] = cr_jump[i] / cr_used[i] + 1e-12;
                 
                 }else{
                     a[i] = 1; 
@@ -111,9 +141,9 @@ kernel dream_zs uses population {
     step{
         // Shared Parameters across Branches 
         vector[dim] x1 = q;
-        real cr = 0;
-        real m = 0;
-        int M = n_shared_archive;
+        real c = 0; // Snooker Correction  
+        int m  = 0;
+        int M  = n_shared_archive;
 
         // Probability to Run the Snooker Branch / Parallel Brach alternative
         if(uniform_rng(0, 1) < p_snooker){
@@ -124,29 +154,34 @@ kernel dream_zs uses population {
             vector[dim] z = col(shared_archive, discrete_range_rng(1, M));
             real r = sqrt(sum(square(q - z)));
 
+            // If R = 0 x1 = q and c = 0 And we evaluate 
             if(r > 0){
 
                 // Direction
                 vector[dim] u = (q - z) / r;
 
                 // Step length
-                
-                // Proposal
+                (int r1, int r2) = two_distinct(M);
+                real g_s = uniform_rng(1.2, 2.2);
+
+                // Snooker Proposal
+                x1 = snooker_proposal(q, g_s, r1,  r2, u);
                 
                 // Correction
-            
+                c = snooker_correction(x1, z, r);
             }
     
         }else{
             // Parallel branch ==================================================================
-            
+
             // Crossover probabilities
-            vector[n_cr] cr_jump_bar = save_cr_jump_bar(cr_jump, cr_used);
+            vector[n_cr] cr_jump_bar = safe_cr_jump_bar(cr_jump, cr_used);
             vector[n_cr] pk          = cross_prob(cr_jump_bar, n_cr);
+            real cr = 0;
             
             // Crossover value
             m  = categorical_rng(pk);
-            cr = m / n_cr; 
+            cr = (1.0 * m) / n_cr; 
             
             // Coordinate mask
             (vector[dim] mu, real d) = coord_mask(cr);
@@ -156,12 +191,12 @@ kernel dream_zs uses population {
             vector[dim] diff = zeros_vector(dim);
             
             for(i in 1:delta){
-                (int aj, int bj) = two_distinct(delta);
+                (int aj, int bj) = two_distinct(M);
                 diff += col(shared_archive, aj) - col(shared_archive, bj);
             }
             
             // Calculate Jump rate
-            real gamma = jump_rate(b, delta, d, p_unit); 
+            real gamma = jump_rate(scale, delta, d, p_unit); 
             
             // Jitter
             vector[dim] e = uniform_rng(rep_vector(-b, dim), rep_vector(b, dim));
@@ -171,13 +206,25 @@ kernel dream_zs uses population {
         }
         
         // Evaluate the proposal
-
+        real lp_new = log_density(x1);
+        
         // Acceptance probability.
+        real a = acc_prob(lp_new, lp, c);
+        stat("accept", a);
 
         // Credit the crossover value
+        if(is_warmup > 0 && m > 0){
+            vector[dim] si = row_sd(shared_archive);
+            cr_jump[m] += a * dot_self((x1 - q) ./ (si + 1e-12));
+            cr_used[m] += 1;
+        }
 
         // Accept or reject
-        
+        if(uniform_rng(0, 1) < a){
+            move(x1);
+        }else{
+            move(q);
+        }
     }
 }
 
