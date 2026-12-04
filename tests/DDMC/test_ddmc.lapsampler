@@ -1,0 +1,15 @@
+// Test global DDMC move, then three local MALA steps
+sampler ddmc_mala {
+    kernel{ 
+        rest : seq(../../laplace/ddmc.lapkernel(n_levels = 4), repeat(1, adapt(mala()))) 
+    }
+    population{ 
+        size = 8; 
+        
+        shared_archive{
+            initial = 50; 
+            thin    = 20; 
+            max     = 100;
+        } 
+    }
+}

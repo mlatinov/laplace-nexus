@@ -1,0 +1,151 @@
+//@laplace
+//@brief Denoising-diffusion MCMC (DDMC) with the empirical denoiser of the shared archive
+//@param sigma_min Bottom of the noise ladder (sigma_0), in archive standard deviations
+//@param sigma_max Top of the noise ladder (sigma_T), in archive standard deviations
+//@param n_levels Number of noise levels T above sigma_0
+//@param tau_scale Reverse-kernel variance as a multiple of the Gaussian posterior variance
+//
+// Hill (2026), "Exact global MCMC with denoising diffusion". One step:
+//   S1-S2  noise units s and the noise ladder;
+//   S3     forward (noising) path x_0 = q, x_1, ..., x_T: an auxiliary
+//          variable, drawn exactly from its conditional given q;
+//   S4-S5  keep the top x_T, propose a new bottom path x_hat_{T-1..0} with
+//          the reverse (denoising) kernels, and score the current path under
+//          the same kernels;
+//   S7     forward density of the proposed path;
+//   S8     propose(x_hat_0, c): c holds every path term; the runtime adds
+//          lp(x_hat_0) - lp(q).
+// Exact for any denoiser: a poor one only lowers acceptance. The denoiser is
+// the exact posterior mean under the archive's empirical distribution (a
+// softmax over archive points), so no training is needed.
+//
+// Indexing: paths are matrices with column k + 1 = level k (column 1 is the
+// clean point, column T + 1 the top). Ladder vectors: sig[k + 1] = sigma_k
+// for k = 0..T; d2[k], al[k], tau2[k] belong to level k = 1..T.
+kernel ddmc uses population {
+
+    functions {
+
+        // S1. Noise units: per-coordinate standard deviation of the archive.
+        vector row_sd(matrix Z) {
+            int d = rows(Z);
+            vector[d] s;
+            for (i in 1:d) {
+                s[i] = sd(row(Z, i));
+            }
+            return s;
+        }
+
+        // S2. Noise ladder and per-level constants.
+        //   sig[k + 1] = sigma_0 (sigma_T / sigma_0)^(k / T),     k = 0..T
+        //   d2[k]   = sigma_k^2 - sigma_{k-1}^2                   (forward increment)
+        //   al[k]   = sigma_{k-1}^2 / sigma_k^2                   (signal retention)
+        //   tau2[k] = tau_scale * d2[k] * al[k]                   (reverse variance)
+        tuple(vector, vector, vector, vector) ladder(real sigma_min, real sigma_max, int T, real tau_scale) {
+            vector[T + 1] sig;
+            vector[T] d2;
+            vector[T] al;
+            vector[T] tau2;
+            for (k in 0:T) {
+                sig[k + 1] = sigma_min * pow(sigma_max / sigma_min, (1.0 * k) / T);
+            }
+            for (k in 1:T) {
+                d2[k] = square(sig[k + 1]) - square(sig[k]);
+                al[k] = square(sig[k]) / square(sig[k + 1]);
+                tau2[k] = tau_scale * d2[k] * al[k];
+            }
+            return (sig, d2, al, tau2);
+        }
+
+        // log N(x | m, v diag(s^2)) without its constant. Both paths use the
+        // same variance at each level, so the constants cancel in the ratio.
+        real lgauss(vector x, vector m, real v, vector s) {
+            return -0.5 * dot_self((x - m) ./ s) / v;
+        }
+
+        // S6. Empirical denoiser: E[z | z + sigma s .* xi = y] for z uniform on
+        // the archive columns. A softmax-weighted average of archive points.
+        vector denoiser(vector y, real sigma, matrix Z, vector s) {
+            int M = cols(Z);
+            vector[M] lw;
+            for (i in 1:M) {
+                lw[i] = -0.5 * dot_self((y - col(Z, i)) ./ s) / square(sigma);
+            }
+            return Z * softmax(lw);
+        }
+
+        // S3. Forward (noising) path from x0, and its log density.
+        //   x_k = x_{k-1} + sqrt(d2[k]) * (s .* xi_k),   xi_k ~ N(0, I)
+        tuple(matrix, real) forward_noise(vector x0, vector d2, vector s) {
+            int d = rows(x0);
+            int T = rows(d2);
+            matrix[d, T + 1] X = rep_matrix(0, d, T + 1);
+            X = set_col(X, 1, x0);
+            real lf = 0;
+            for (k in 1:T) {
+                X = set_col(X, k + 1, col(X, k) + sqrt(d2[k]) * (s .* std_normal_rng(d)));
+                lf += lgauss(col(X, k + 1), col(X, k), d2[k], s);
+            }
+            return (X, lf);
+        }
+
+        // S7. Log density of a given path under the forward kernels.
+        real forward_density(matrix X, vector d2, vector s) {
+            real lf = 0;
+            for (k in 1:rows(d2)) {
+                lf += lgauss(col(X, k + 1), col(X, k), d2[k], s);
+            }
+            return lf;
+        }
+    }
+
+    tuning {
+        real<lower = 0> sigma_min = 0.05;   // sigma_0, bottom of the ladder
+        real<lower = 0> sigma_max = 3;      // sigma_T, top of the ladder
+        int<lower = 1>  n_levels  = 8;      // T, number of levels above sigma_0
+        real<lower = 0> tau_scale = 1;      // kappa, multiplier on the reverse variances
+    }
+
+    step {
+        int T = n_levels;
+
+        // S1. Noise units.
+        vector[dim] s = row_sd(shared_archive);
+
+        // S2. Noise ladder.
+        (vector[T + 1] sig, vector[T] d2, vector[T] al, vector[T] tau2) = ladder(sigma_min, sigma_max, T, tau_scale);
+
+        // S3. Forward path from the current point, and log F(current path).
+        (matrix[dim, T + 1] X, real fwd_cur) = forward_noise(q, d2, s);
+
+        // S4. The proposed path starts as a copy, so its top equals x_T exactly;
+        //     only columns 1..T are overwritten below.
+        matrix[dim, T + 1] Xh = X;
+        real rev_hat = 0;   // log R(proposed path)
+        real rev_cur = 0;   // log R(current path)
+
+        // S5. Reverse loop, levels k = T, T-1, ..., 1.
+        for (kk in 1:T) {
+            int k = T - kk + 1;
+
+            // (a) propose x_hat_{k-1} from x_hat_k; the denoiser gets sigma_k
+            //     (the noise level of its input, at sig[k + 1]).
+            vector[dim] mh = al[k] * col(Xh, k + 1)
+                           + (1 - al[k]) * denoiser(col(Xh, k + 1), sig[k + 1], shared_archive, s);
+            Xh = set_col(Xh, k, mh + sqrt(tau2[k]) * (s .* std_normal_rng(dim)));
+            rev_hat += lgauss(col(Xh, k), mh, tau2[k], s);
+
+            // (b) score the current path under the same reverse kernel (no draw).
+            vector[dim] mc = al[k] * col(X, k + 1)
+                           + (1 - al[k]) * denoiser(col(X, k + 1), sig[k + 1], shared_archive, s);
+            rev_cur += lgauss(col(X, k), mc, tau2[k], s);
+        }
+
+        // S7. log F(proposed path).
+        real fwd_hat = forward_density(Xh, d2, s);
+
+        // S8. Path correction: forward terms proposed - current, reverse terms
+        //     current - proposed. The runtime adds lp(x_hat_0) - lp(q).
+        propose(col(Xh, 1), (fwd_hat - fwd_cur) + (rev_cur - rev_hat));
+    }
+}
