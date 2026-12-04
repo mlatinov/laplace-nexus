@@ -1,0 +1,74 @@
+//@laplace
+//@brief Ensemble-preconditioned MALA: Langevin proposal with the other half's covariance as metric
+//@param eps Step size, adapted toward 0.574 acceptance
+//@param ridge Ridge added to the ensemble covariance, as a fraction of its mean variance
+//
+// Leimkuhler, Matthews and Weare (2018). The preconditioner Sigma is the
+// sample covariance of `others` (plus a ridge). It is fixed while a member
+// steps, so this is an ordinary MALA with a dense metric, exact by
+// Metropolis-Hastings, and the population keeps the product posterior.
+kernel ep_mala uses population{
+
+    // Helper Functions 
+    functions{
+        // Mean of the columns of X (one member per column).
+        vector col_mean(matrix X) {
+            return X * rep_vector(1.0 / cols(X), cols(X));
+        }
+
+        // Sample covariance of the columns of X, plus a ridge of size ridge * (mean variance) on the diagonal so that it stays positive
+        matrix col_cov(matrix X, real ridge) {
+            int d = rows(X);
+            int n = cols(X);
+            vector[d] m = col_mean(X);
+            matrix[d, n] C = X;
+            
+            for (j in 1:n) {
+                C = set_col(C, j, col(X, j) - m);
+            }
+            matrix[d, d] S = tcrossprod(C) / (n - 1);
+            real v = trace(S) / d;
+            return S + (ridge * v) * identity_matrix(d);
+        }
+    }
+    // Tuning Parameters 
+    tuning{
+        real<lower = 0> eps   = 0.5 @adapt(step_size, target_accept = 0.574);
+        real<lower = 0> ridge = 1e-3;
+    }
+
+    // Iterations 
+    step{
+        // Preconditioner (covariance plus ridge).
+        matrix[dim, dim] S = col_cov(others, ridge); 
+
+        // Cholesky factor
+        matrix[dim, dim] L = cholesky_decompose(S);
+
+        // Forward drift
+        vector[dim] mo = q + (0.5 * eps^2) * (S * grad);
+
+        // Proposal Draw
+        vector[dim] q_new = mo + eps * (L * std_normal_rng(dim));
+
+        // Evaluate the proposal.
+        (real lp_new, vector[dim] grad_new) = log_density_grad(q_new);
+
+        if(is_inf(lp_new) == 1){
+            propose(q_new, 0);
+        
+        }else{
+            // Reverse drift
+            vector[dim] m1 = q_new + (0.5 * eps^2) * (S * grad_new);
+
+            // Forward log proposal density
+            real fwd = -dot_self(mdivide_left_tri_low(L, q_new - mo)) / (2 * eps^2);
+
+            // Reverse log proposal density
+            real rev = -dot_self(mdivide_left_tri_low(L, q - m1)) / (2 * eps^2);
+
+            // Correction and terminal
+            propose(q_new, rev - fwd);
+        }
+    }
+}

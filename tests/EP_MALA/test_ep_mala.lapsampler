@@ -1,0 +1,5 @@
+// Test on EP MALA Sampler 
+sampler ep_mala_s {
+    kernel { rest :  adapt(../../laplace/ep_mala.lapkernel) }
+    population { size = 24; }
+}
