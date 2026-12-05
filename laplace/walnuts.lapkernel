@@ -1,0 +1,286 @@
+//@laplace
+//@brief WALNUTS: NUTS whose leapfrog step size adapts within the orbit (macro steps refined dyadically)
+//@param h Macro step size (simulated time per orbit point); adapted toward a mean refinement of 1.5 micro steps
+//@param delta Energy-error threshold for one macro step
+//@param max_depth Largest orbit doubling (orbit length at most 2^max_depth macro steps)
+//@param max_refine Largest refinement exponent: at most 2^max_refine micro steps per macro step
+//@param jitter Macro step drawn uniformly from h (1 - jitter, 1 + jitter) each iteration
+//@param m Diagonal inverse metric (adapted in warmup)
+//
+// Bou-Rabee, Carpenter, Kleppe and Liu (2026, JMLR 27(113)). Each macro step
+// of length h is integrated with 2^k leapfrog micro steps, where k is the
+// smallest refinement that keeps |Delta H| <= delta (k~), or k~ + 1, drawn
+// 2/3 : 1/3 (the paper's R2P variant). A point's weight is
+// exp(-H) times the ratio of the probability of choosing the same k from
+// the reverse direction to that of choosing it forward; that ratio is what
+// makes the orbit reversible. Orbit doubling, the U-turn and sub-U-turn
+// checks and biased progressive selection are as in NUTS. Ends in move().
+// A macro step is admissible only if both its forward and its reverse
+// refinement searches succeed; otherwise it is a divergence (the
+// extension is discarded and the orbit stops), symmetric in both directions.
+//
+// Momentum convention: endpoints, the extension buffer `ep` and every U-turn
+// test use the TRUE momentum (forward in time). `p` inside the extension
+// loop is the TRAVEL momentum (direction of integration): equal to the true
+// momentum when dir = +1, its negative when dir = -1.
+kernel walnuts {
+
+    // Helper Functions
+    functions {
+
+        // H1. Energy: H = -lp + 1/2 p' (m .* p), m the inverse metric.
+        real ham(real lp_x, vector p, vector m) {
+            return -lp_x + 0.5 * dot_product(p, m .* p);
+        }
+
+        // Direction of the next extension: +1 or -1 with probability 1/2.
+        int direction() {
+            if (uniform_rng(0, 1) < 0.5) {
+                return -1;
+            }
+            return 1;
+        }
+
+        // H2. U-turn between a (earlier in time) and b (later), true momenta.
+        int uturn(vector xa, vector pa, vector xb, vector pb, vector m) {
+            vector[rows(xa)] v = m .* (xb - xa);
+            return fmin(dot_product(pa, v), dot_product(pb, v)) < 0;
+        }
+
+        // H3. log p_micro(k | k~): 2/3 at k~, 1/3 at k~ + 1, else 0.
+        real log_pmicro(int k, int kt) {
+            if (k == kt) return log(2.0 / 3);
+            if (k == kt + 1) return log(1.0 / 3);
+            return negative_infinity();
+        }
+
+        // H4. Smallest k in 0..kmax whose 2^k micro steps over time h keep the
+        // endpoint energy error within delta; kmax + 1 if none does.
+        // Returns (k, endpoint position, endpoint momentum, endpoint lp).
+        tuple(int, vector, vector, real) micro(vector x, vector p, real lp_x, real h, real delta, int kmax, vector m) {
+            int d = rows(x);
+            real H0 = ham(lp_x, p, m);
+            for (k in 0:kmax) {
+                int n = to_int(pow(2, k));
+                (vector[d] x1, vector[d] p1, real l1, vector[d] g1) = leapfrog(x, p, h / n, n, m);
+                if (l1 > negative_infinity()) {
+                    if (abs(ham(l1, p1, m) - H0) <= delta) {
+                        return (k, x1, p1, l1);
+                    }
+                }
+            }
+            return (kmax + 1, x, p, lp_x);
+        }
+
+        // H5. One macro step from (x, p), p being the TRAVEL momentum.
+        // Returns (ok, x1, p1, lp1, log weight ratio, micro steps used).
+        tuple(int, vector, vector, real, real, int) macro_step(vector x, vector p, real lp_x, real h, real delta, int kmax, vector m) {
+            int d = rows(x);
+
+            // 1. forward refinement search
+            (int kt, vector[d] x1, vector[d] p1, real l1) = micro(x, p, lp_x, h, delta, kmax, m);
+            if (kt > kmax) {
+                return (0, x, p, lp_x, 0.0, 0);
+            }
+
+            // 2. R2P choice: k~ (2/3, reuse the search's endpoint) or k~ + 1 (1/3)
+            int k = kt;
+            if (uniform_rng(0, 1) < 1.0 / 3) {
+                k = kt + 1;
+                int n2 = to_int(pow(2, k));
+                (x1, p1, l1, vector[d] g2) = leapfrog(x, p, h / n2, n2, m);
+            }
+
+            // 3. out of support
+            if (!(l1 > negative_infinity())) {
+                return (0, x, p, lp_x, 0.0, 0);
+            }
+
+            // 4. reverse refinement search from the new point, momentum flipped
+            (int kb, vector[d] xb, vector[d] pb, real lb) = micro(x1, -p1, l1, h, delta, kmax, m);
+            if (kb > kmax) {
+                return (0, x, p, lp_x, 0.0, 0);
+            }
+
+            // 5-6. weight ratio and result
+            return (1, x1, p1, l1, log_pmicro(k, kb) - log_pmicro(k, kt), to_int(pow(2, k)));
+        }
+    }
+
+    // Walnuts Parameters
+    tuning {
+        real<lower = 0> h = 0.5 @adapt(step_size, stat = "refine", target = 1.5, increases = true);
+        real<lower = 0> delta = 0.5;
+        int<lower = 1> max_depth  = 8;
+        int<lower = 0> max_refine = 10;
+        real<lower = 0, upper = 1> jitter = 0.2;
+        vector<lower = 0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    }
+
+    // Iterations (the adapted inverse metric is read as `metric`)
+    step {
+        // S1. Momentum p ~ N(0, metric^-1)
+        vector[dim] p0 = std_normal_rng(dim) ./ sqrt(metric);
+
+        // S2. Jittered macro step, used by every macro step of this iteration
+        real h_tilde = h * uniform_rng(1 - jitter, 1 + jitter);
+
+        // S3. Starting energy
+        real h0 = ham(lp, p0, metric);
+
+        // S4. Orbit endpoints: position, TRUE momentum, lp, cumulative log ratio
+        // Left
+        vector[dim] xl = q;
+        vector[dim] pl = p0;
+        real lpl = lp;
+        real cl  = 0;
+
+        // Right
+        vector[dim] xr = q;
+        vector[dim] pr = p0;
+        real lpr = lp;
+        real cr  = 0;
+
+        real lse = -h0;        // log of the orbit's total weight
+        vector[dim] sel = q;   // the currently selected point
+
+        // Diagnostic counters
+        real sum_acc   = 0;
+        int  n_pts     = 0;
+        real sum_micro = 0;
+        int  n_macro   = 0;
+
+        // S5. Doubling loop
+        for (depth in 0:(max_depth - 1)) {
+
+            // S5.1 Direction +1 / -1
+            int dir = direction();
+
+            // S5.2 Extension length
+            int len = to_int(pow(2, depth));
+
+            // S5.3 Starting point; p is the TRAVEL momentum
+            vector[dim] x = xr;
+            vector[dim] p = pr;
+            real c   = cr;
+            real lpx = lpr;
+            if (dir == -1) {
+                x   = xl;
+                p   = -pl;
+                c   = cl;
+                lpx = lpl;
+            }
+
+            // S5.4 Fresh extension buffers
+            array[] vector[dim] ex;    // positions, in build order
+            array[] vector[dim] ep;    // TRUE momenta
+            real lse_ext = negative_infinity();
+            vector[dim] candidate = x;
+            int bad = 0;
+
+            // S5.5 Extension loop
+            for (j in 1:len) {
+
+                // a. Macro step
+                (int ok, vector[dim] x1, vector[dim] p1, real l1, real lr, int nm) = macro_step(x, p, lpx, h_tilde, delta, max_refine, metric);
+                if (ok == 0) {
+                    bad = 1;          // divergence: discard the extension
+                    break;
+                }
+
+                // b. Weight
+                c += lr;
+                real h1  = ham(l1, p1, metric);
+                real lw1 = -h1 + c;
+
+                // c. Diagnostics
+                n_macro   += 1;
+                sum_micro += nm;
+                sum_acc   += fmin(1, exp(h0 - h1));
+                n_pts     += 1;
+
+                // d. Candidate (streaming categorical draw over the extension)
+                real lse_new = log_sum_exp(lse_ext, lw1);
+                if (uniform_rng(0, 1) < exp(lw1 - lse_new)) {
+                    candidate = x1;
+                }
+                lse_ext = lse_new;
+
+                // e. Advance
+                x   = x1;
+                p   = p1;
+                lpx = l1;
+
+                // f. Store position and TRUE momentum
+                append(ex, x1);
+                append(ep, dir * p1);
+
+                // g. Sub-U-turn checks on dyadic blocks ending at build index j
+                int sz = 2;
+                while (sz <= j) {
+                    if (j % sz == 0) {
+                        int ia = j - sz + 1;   // earlier in time when dir = +1
+                        int ib = j;
+                        if (dir < 0) {         // building backward: later index is earlier in time
+                            ia = j;
+                            ib = j - sz + 1;
+                        }
+                        if (uturn(ex[ia], ep[ia], ex[ib], ep[ib], metric) == 1) {
+                            bad = 1;
+                            break;
+                        }
+                    }
+                    sz = sz * 2;
+                }
+                if (bad == 1) {
+                    break;
+                }
+            }
+
+            // S5.6 Divergence or sub-U-turn: keep the old orbit, stop
+            if (bad == 1) {
+                break;
+            }
+
+            // S5.7 Biased progressive selection: take the extension's candidate
+            //      with probability min(1, W_ext / W_old), then merge the weights
+            if (uniform_rng(0, 1) < exp(lse_ext - lse)) {
+                sel = candidate;
+            }
+            lse = log_sum_exp(lse, lse_ext);
+
+            // S5.8 Move the endpoint (back to TRUE momentum on the left)
+            if (dir > 0) {
+                xr  = x;
+                pr  = p;
+                lpr = lpx;
+                cr  = c;
+            } else {
+                xl  = x;
+                pl  = -p;
+                lpl = lpx;
+                cl  = c;
+            }
+
+            // S5.9 Whole-orbit U-turn
+            if (uturn(xl, pl, xr, pr, metric) == 1) {
+                break;
+            }
+        }
+
+        // S6. Statistics
+        if (n_macro == 0) {
+            stat("refine", positive_infinity());   // first macro step diverged: h far too large
+        } else {
+            stat("refine", sum_micro / n_macro);
+        }
+        if (n_pts == 0) {
+            stat("accept", 0);
+        } else {
+            stat("accept", sum_acc / n_pts);
+        }
+
+        // S7.
+        move(sel);
+    }
+}
