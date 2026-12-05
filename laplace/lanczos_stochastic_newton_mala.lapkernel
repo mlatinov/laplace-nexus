@@ -1,0 +1,161 @@
+//@laplace
+//@brief Low-rank stochastic-Newton MALA: Lanczos on Hessian-vector products gives a rank-k curvature metric
+//@param eps Step size, adapted toward 0.574 acceptance
+//@param k Lanczos steps (rank of the curvature correction)
+//@param alpha SoftAbs sharpness: Ritz curvatures below about 1/alpha are lifted to 1/alpha
+//@param m Diagonal inverse metric for the directions Lanczos does not resolve (adapted in warmup)
+//
+// Martin, Wilcox, Burstedde and Ghattas (2012), stochastic Newton, with a
+// low-rank Hessian (Lanczos, full reorthogonalization) instead of a dense
+// one: k Hessian-vector products per evaluation instead of O(d) gradients
+// and an O(d^3) factorization. In the coordinates whitened by m,
+// G~(x) = I + V (diag(s) - I) V', s = SoftAbs(Ritz values of B),
+// B = D^1/2 (-H) D^1/2, D = diag(m),
+// and the proposal is N(x + eps^2/2 G^-1 g, eps^2 G^-1). G depends on x only
+// (Lanczos starts from the whitened gradient), so Metropolis-Hastings with
+// the reverse density at G(x') is exact, as for SMMALA.
+kernel lanczos_mala{
+
+    // Helper functions 
+    functions{
+        // Weighted log-determinant: sum_i |V_i|^2 log sigma_i. Padded Ritz
+        // vectors are zero, so they drop out for any alpha.
+        real logdet_lr(matrix V, vector sigma) {
+            real ld = 0;
+            for (i in 1:cols(V)) {
+                ld += dot_self(col(V, i)) * log(sigma[i]);
+            }
+            return ld;
+        }
+
+        // SoftAbs map of an eigenvalue vector: l * coth(alpha * l), limit 1/alpha at 0.
+        vector softabs(vector l, real alpha) {
+            return select(l, l ./ tanh(alpha * l), 1 / alpha);
+        }
+
+        // Lanczos Returns (V, sigma) V is d * k with orthonormal (or zero) columns,
+        tuple(matrix, vector) lanczos(vector x, vector g, vector sm, int K, real alpha){
+
+            // L1 Allocate Lanczos Basis 
+            matrix[dim, K] Q = rep_matrix(0, dim, K); 
+            matrix[K, K] T   = rep_matrix(0, K, K);
+            int used = K; 
+
+            // L2 Start vector
+            vector[dim] r = sm .* g; // whitened gradient
+            real r_eu = norm2(r);
+            if(r_eu == 0){
+                r = rep_vector(1, dim);
+                r_eu = norm2(r);
+            }
+            vector[dim] v = r / r_eu;
+
+            // L3 Loop
+            for(j in 1:K){
+                // A Store 
+                Q = set_col(Q, j, v);
+
+                // B Apply B with one Hessian-vector product
+                (real lp_x, vector[dim] hv) = hessian_vector(x, sm .* v);
+                vector[dim] w = -(sm .* hv);
+
+                // C Diagonal entry
+                real aj = dot_product(w, v);
+                T[j ,j] = aj;
+                real vj = norm2(w);
+
+                // D Full re-orthogonalization.
+                for(i in 1:j){
+                    w -= dot_product(w, col(Q, i)) * col(Q, i);
+                }
+
+                // E Next vector
+                if(j < K){
+                    real bj = norm2(w);
+                    if(bj <= 1e-6 * vj){
+                        used = j;
+                        break; // The Krylov space is exhausted.
+                    
+                    }else{
+                        T[j, j + 1] = bj;
+                        T[j + 1, j] = bj;
+                        v = w / bj;
+                    }
+                }
+            }
+
+            // L4 Pad
+            for(j in (used + 1):K){
+                T[j, j] = 1;
+            }
+
+            // L5 Eigendecompose
+            (matrix[K, K] U, vector[K] th) = eigendecompose_sym(T);
+
+            // L6 Ritz pairs
+            return (Q * U, softabs(th, alpha));
+        }
+        // V' v, column by column (a kernel has no transpose operator).
+        vector tmul(matrix V, vector v) {
+            int k = cols(V);
+            vector[k] c;
+            for (i in 1:k) {
+                c[i] = dot_product(col(V, i), v);
+            }
+            return c;
+        }
+
+        // (I + V diag(f) V') v: G~ with f = s - 1, G~^-1 with f = 1/s - 1,  G~^(-1/2) with f = 1/sqrt(s) - 1.
+        vector lr_mul(matrix V, vector f, vector v) {
+            return v + V * (f .* tmul(V, v));
+        }
+    }
+
+    // Lanczos Parameters 
+    tuning{
+        real<lower = 0> eps = 0.8 @adapt(step_size, target_accept = 0.574);
+        int<lower = 1> k = 8;
+        real<lower = 0> alpha = 1;
+        vector<lower = 0>[dim] m = rep_vector(1, dim) @adapt(metric);
+    }
+
+    // Iterations 
+    step{
+        // S1 Whitening factor
+        vector[dim] sm = sqrt(m);
+
+        // S2 Local metric at q
+        (matrix[dim, k] Vo, vector[k] sigma0) =  lanczos(q, grad, sm, k, alpha);
+
+        // S3 Forward drift
+        vector[dim] mu0 = q + (0.5 * eps ^ 2) * (sm .* lr_mul(Vo, 1 ./ sigma0 - 1, sm .* grad));
+
+        // S4 Proposal
+        vector[dim] q_new = mu0 + eps * (sm .* lr_mul(Vo, 1 ./ sqrt(sigma0) - 1, std_normal_rng(dim)));
+
+        // S5 Evaluate the proposal
+        (real lp_new, vector[dim] g_new) = log_density_grad(q_new);
+
+        if(is_inf(lp_new) == 1){
+            propose(q_new, 0);
+        
+        }else{
+            // S6 Local metric at q_new
+            (matrix[dim, k] V1, vector[k] sigma1) =  lanczos(q_new, g_new, sm, k, alpha);
+
+            // S7 Reverse drift
+            vector[dim] mu1 = q_new + (0.5 * eps ^ 2) * (sm .* lr_mul(V1, 1 ./ sigma1 - 1, sm .* g_new));
+
+            // S8 Whitened residuals
+            vector[dim] u0 = (q_new - mu0) ./ sm;
+            vector[dim] u1 = (q - mu1)     ./ sm;
+
+            // S9 Log proposal densities
+            real fwd = 0.5 * logdet_lr(Vo, sigma0) - dot_product(u0, lr_mul(Vo, sigma0 - 1, u0)) / (2 * eps ^ 2);
+            real rev = 0.5 * logdet_lr(V1, sigma1) - dot_product(u1, lr_mul(V1, sigma1 - 1, u1)) / (2 * eps ^ 2);
+
+            // Correction and terminal
+            propose(q_new, rev - fwd);
+        }
+    }
+}

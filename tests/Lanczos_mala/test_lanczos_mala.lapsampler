@@ -1,0 +1,3 @@
+sampler test_lan_mala{
+    kernel{rest : adapt(../../laplace/lanczos_stochastic_newton_mala.lapkernel)}
+}

@@ -1,0 +1,7 @@
+# tests/Lanczos_mala/test_lanczos_mala.test.toml
+kernel = "lanczos_mala"
+[defaults]
+chains = 8
+warmup = 2000
+draws = 4000
+thin = 3
