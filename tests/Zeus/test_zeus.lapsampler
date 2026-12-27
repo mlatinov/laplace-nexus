@@ -1,7 +1,7 @@
 // Testing alone Zeus Sampler
 sampler zeus_sampler {
 kernel { 
-    rest :  adapt(../../laplace/zeus.lapkernel) 
+    rest :  adapt(../../laplace/zeus.lapis) 
 }
 population { 
     size = 24; 

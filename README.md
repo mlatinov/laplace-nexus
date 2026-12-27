@@ -1,7 +1,7 @@
 # laplace-nexus
 
-A kernel package for [Laplace](https://github.com/mlatinov/laplace) 0.3+: fourteen MCMC
-transition kernels written in the `.lapkernel` sub-language, ready to use on their own
+A kernel package for [Laplace](https://github.com/mlatinov/laplace) 0.7+: fourteen MCMC
+transition kernels written in Lapis (`.lapis` files), ready to use on their own
 or to compose block by block in a `.lapsampler`.
 
 They cover:
@@ -86,20 +86,20 @@ is not meaningful.
 
 | File | Algorithm | Family | Uses | Ends in | Population |
 |---|---|---|---|---|---|
-| `adapt_metropolis.lapkernel` | Adaptive Metropolis | random walk | density | `propose` | – |
-| `dr_metropolis.lapkernel` | Delayed-rejection Metropolis (2 stages) | random walk | density | `move` (own MH) | – |
-| `multiple_try_metropolis.lapkernel` | Multiple-try Metropolis | random walk | density | `propose` | – |
-| `slice.lapkernel` | Hit-and-run slice sampling, stepping out | slice | density | `move` | – |
-| `zeus.lapkernel` | Ensemble slice sampling (differential move) | slice, ensemble | density | `move` | ✓ |
-| `dream_zs.lapkernel` | DREAM(ZS): differential evolution, crossover, snooker | ensemble | density | `move` (own MH) | ✓ + archive |
-| `mala.lapkernel` | Barker proposal (gradient-informed) | gradient | gradient | `propose` | – |
-| `ep_mala.lapkernel` | Ensemble-preconditioned MALA | gradient, ensemble | gradient | `propose` | ✓ |
-| `lanczos_stochastic_newton_mala.lapkernel` | Low-rank stochastic-Newton MALA (Lanczos) | Hessian-vector | gradient, Hv | `propose` | – |
-| `ghmc.lapkernel` | Generalized HMC (partial momentum refresh) | Hamiltonian | gradient | `move` | – |
-| `dr_hmc.lapkernel` | Delayed-rejection HMC (2 stages) | Hamiltonian | gradient | `move` (own MH) | – |
-| `walnuts.lapkernel` | WALNUTS: within-orbit adaptive-step NUTS | Hamiltonian, NUTS | gradient | `move` | – |
-| `MCLMC.lapkernel` | Microcanonical Langevin Monte Carlo | Hamiltonian-type | gradient | – | – |
-| `ddmc.lapkernel` | Denoising-diffusion MCMC (empirical denoiser) | global proposal | density | `propose` | ✓ + archive |
+| `adapt_metropolis.lapis` | Adaptive Metropolis | random walk | density | `propose` | – |
+| `dr_metropolis.lapis` | Delayed-rejection Metropolis (2 stages) | random walk | density | `move` (own MH) | – |
+| `multiple_try_metropolis.lapis` | Multiple-try Metropolis | random walk | density | `propose` | – |
+| `slice.lapis` | Hit-and-run slice sampling, stepping out | slice | density | `move` | – |
+| `zeus.lapis` | Ensemble slice sampling (differential move) | slice, ensemble | density | `move` | ✓ |
+| `dream_zs.lapis` | DREAM(ZS): differential evolution, crossover, snooker | ensemble | density | `move` (own MH) | ✓ + archive |
+| `mala.lapis` | Barker proposal (gradient-informed) | gradient | gradient | `propose` | – |
+| `ep_mala.lapis` | Ensemble-preconditioned MALA | gradient, ensemble | gradient | `propose` | ✓ |
+| `lanczos_stochastic_newton_mala.lapis` | Low-rank stochastic-Newton MALA (Lanczos) | Hessian-vector | gradient, Hv | `propose` | – |
+| `ghmc.lapis` | Generalized HMC (partial momentum refresh) | Hamiltonian | gradient | `move` | – |
+| `dr_hmc.lapis` | Delayed-rejection HMC (2 stages) | Hamiltonian | gradient | `move` (own MH) | – |
+| `walnuts.lapis` | WALNUTS: within-orbit adaptive-step NUTS | Hamiltonian, NUTS | gradient | `move` | – |
+| `MCLMC.lapis` | Microcanonical Langevin Monte Carlo | Hamiltonian-type | gradient | – | – |
+| `ddmc.lapis` | Denoising-diffusion MCMC (empirical denoiser) | global proposal | density | `propose` | ✓ + archive |
 
 A dash in *Ends in* means "see the kernel's doc block" (`laplace doc` shows it). *Own MH*
 means the kernel computes its acceptance itself, then moves.
@@ -272,7 +272,7 @@ thin   = 3
 ```
 
 ```sh
-laplace sampler check ../../laplace/<kernel>.lapkernel             # parse and type-check
+laplace sampler check ../../laplace/<kernel>.lapis             # parse and type-check
 laplace sampler test  test_<kernel>.lapsampler                     # reference suite
 laplace sampler test  test_<kernel>.lapsampler --sbc 200           # simulation-based calibration
 ```

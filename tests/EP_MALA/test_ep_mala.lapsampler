@@ -1,5 +1,5 @@
 // Test on EP MALA Sampler 
 sampler ep_mala_s {
-    kernel { rest :  adapt(../../laplace/ep_mala.lapkernel) }
+    kernel { rest :  adapt(../../laplace/ep_mala.lapis) }
     population { size = 24; }
 }

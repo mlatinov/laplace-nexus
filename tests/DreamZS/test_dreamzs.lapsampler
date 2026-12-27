@@ -1,6 +1,6 @@
 // Dream Zs Test sampler 
 sampler dream_zs_test {
-    kernel { rest : adapt(../../laplace/dream_zs.lapkernel) }
+    kernel { rest : adapt(../../laplace/dream_zs.lapis) }
     population {
         size = 16;
         shared_archive { }
